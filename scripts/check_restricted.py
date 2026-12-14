@@ -62,23 +62,39 @@ def run(s, r):
     # 6. ネットワークルールの全ポートと範囲を検査する。
     hits = set()
     invalid = []
+    port_reasons = []
     if r['rule_type'] == 'ネットワークルール':
         for p in r['port_net']:
             log(f'確認対象ポート: {p}')
             if p == '*':
-                hits.update((22, 3389))
-                continue
-            if not re.fullmatch('\\d+(?:-\\d+)?', p):
+                matched = [22, 3389]
+            elif not re.fullmatch(r'\d+(?:-\d+)?', p):
                 invalid.append(p)
+                log(f'[NG] port_net: {p}（形式不正）')
                 continue
-            a, b = (int(p.split('-')[0]), int(p.split('-')[-1]))
-            if not 1 <= a <= b <= 65535:
-                invalid.append(p)
-                continue
-            hits.update((x for x in (22, 3389) if a <= x <= b))
+            else:
+                a, b = (int(p.split('-')[0]), int(p.split('-')[-1]))
+                if not 1 <= a <= b <= 65535:
+                    invalid.append(p)
+                    log(f'[NG] port_net: {p}（範囲不正）')
+                    continue
+                matched = [x for x in (22, 3389) if a <= x <= b]
+            hits.update(matched)
+            if matched:
+                reason = f'{p}（制限対象: {", ".join(map(str, matched))}番）'
+                port_reasons.append(reason)
+                log(f'[NG] port_net: {reason}')
+            else:
+                log(f'[OK] port_net: {p}')
         if not r['port_net']:
             invalid.append('未入力')
-        c('22・3389番通信', not hits and (not invalid) and (r.get('port_22_3339_usage') == '不要'), f"対象ポート: {sorted(hits)} / 不正入力: {invalid} / 申請: {r.get('port_22_3339_usage')}")
+        answer = r.get('port_22_3339_usage')
+        detail = [f'NG入力値 (port_net): {"、".join(port_reasons) or "なし"}',
+                  f'不正入力 (port_net): {"、".join(invalid) or "なし"}',
+                  f'申請者の利用要否回答: {answer}']
+        if answer != '不要':
+            detail.append('NG入力値 (port_22_3339_usage): ' + str(answer) + '（期待値: 不要）')
+        c('22・3389番通信', not hits and not invalid and answer == '不要', ' / '.join(detail))
     else:
         c('22・3389番通信', True, '')
     # 全項目OKなら通常承認、それ以外はエスカレーション。
