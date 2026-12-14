@@ -7,6 +7,9 @@ import ipaddress, re
 
 def run(s, r):
     """申請情報と前段のサブネット情報から制限通信を判定する。"""
+    # この処理が参照する申請値と前段の判定値を表示する。
+    log_inputs('request', {k: r.get(k) for k in ('jira_issue_key', 'security_checklist_status', 'cross_environment_communication', 'destination_system_type', 'destination_platform', 'subnet_name_cmac_gmac', 'protect_subnet_communication', 'minimum_scope_specification', 'source_ip', 'destination_ip', 'destination_fqdn', 'port_net', 'rule_type', 'port_22_3339_usage')})
+    log_inputs('state', {k: s.get(k) for k in ('source_subnets', 'destination_subnets', 'ResultSystemcheck')})
     results = []
     log(f"確認対象サブネット: 申請元={s['source_subnets']} / 対向先={s['destination_subnets']}")
 
