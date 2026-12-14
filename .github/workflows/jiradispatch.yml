@@ -1,54 +1,41 @@
-
 name: jira_dispatch
 run-name: jira-dispatch-${{ github.run_id }}
-
 on:
   workflow_dispatch:
     inputs:
       request_data:
         required: true
         type: string
-
 concurrency:
   group: jira-dispatch-${{ fromJSON(inputs.request_data).jira_issue_key }}
   cancel-in-progress: false
-
 permissions:
   id-token: write
   contents: read
-
 jobs:
   approval:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-
       - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-
       - name: Prepare request
         env:
           REQUEST_DATA: ${{ inputs.request_data }}
         run: python scripts/prepare.py
-
       - name: Install Resource Graph extension
         run: az extension add --name resource-graph --only-show-errors
-
       - name: Check RBAC
         run: python scripts/check_rbac.py
-
       - name: Check IP ranges
         run: python scripts/check_ip.py
-
       - name: Check restricted traffic
         run: python scripts/check_restricted.py
-
       - name: Check Firewall Policy
         run: python scripts/check_firewall_policy.py
-
       - name: Report
         if: ${{ always() && hashFiles('approval-state.json') != '' }}
         run: python scripts/report.py
