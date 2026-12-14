@@ -101,4 +101,4 @@ def run(s, r):
     s['ResultSystemcheck'] = 'OK' if a and b else 'NG'
     if not (a and b): s['decision'] = 'HEARING'
 
-if __name__ == '__main__': stage(run, result_key='ResultSystemcheck')
+if __name__ == '__main__': stage(run, allowed_decisions=('CONTINUE','HEARING'), preserve_decision=True, result_key='ResultSystemcheck')
