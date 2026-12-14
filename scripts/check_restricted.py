@@ -9,7 +9,7 @@ def run(s, r):
     """申請情報と前段のサブネット情報から制限通信を判定する。"""
     # この処理が参照する申請値と前段の判定値を表示する。
     log_inputs('request', {k: r.get(k) for k in ('jira_issue_key', 'security_checklist_status', 'cross_environment_communication', 'destination_system_type', 'destination_platform', 'subnet_name_cmac_gmac', 'protect_subnet_communication', 'minimum_scope_specification', 'source_ip', 'destination_ip', 'destination_fqdn', 'port_net', 'rule_type', 'port_22_3339_usage')})
-    log_inputs('state', {k: s.get(k) for k in ('source_subnets', 'destination_subnets', 'ResultSystemcheck')})
+    log_inputs('state', {k: s.get(k) for k in ('source_subnets', 'destination_subnets', 'ResultSystemcheck', 'sourceSubEnv', 'destSubEnv')})
     results = []
     log(f"確認対象サブネット: 申請元={s['source_subnets']} / 対向先={s['destination_subnets']}")
 
@@ -18,8 +18,23 @@ def run(s, r):
         results.append(check(s, name, ok, detail if not ok else '-'))
     # 1. 双方のチェックリスト完了を確認する。
     c('セキュリティチェックリスト', r.get('security_checklist_status') == '双方完了済み', '双方未完了')
-    # 2. 申請上の環境間通信区分を確認する。
-    c('環境間通信', r.get('cross_environment_communication') == '同じ環境間通信', r.get('cross_environment_communication', '未入力'))
+    # 2. AzureSpokeのみ実機環境を比較し、それ以外は申請回答で判定する。
+    answer = r.get('cross_environment_communication')
+    source = s['sourceSubEnv']
+    if r.get('destination_system_type') == 'AzureSpoke環境':
+        dest = s['destSubEnv']
+        allowed = ('Production', 'Sandbox', 'Staging')
+        if source not in allowed or dest not in allowed:
+            raise ValueError('環境管理グループが未確定')
+        same = source == dest
+        actual = '同じ環境間通信' if same else '異なる環境間通信'
+        consistency = '一致' if answer == actual else '不一致（実機優先）'
+        detail = f'申請元: {source} / 対向先: {dest} / 実機: {actual} / 申請者回答: {answer} / {consistency}'
+    else:
+        same = answer == '同じ環境間通信'
+        detail = f'申請元: {source} / 対向先: 実機確認対象外 / 申請者回答: {answer} / 申請回答で判定'
+    # OKの場合も根拠をレポートに残す。不一致自体は追加NGにしない。
+    results.append(check(s, '環境間通信', same, detail))
     # 3. 前段で取得したサブネット名からProtectSubnetを検出する。
     protect = any((x.casefold() == 'protectsubnet' for x in s['source_subnets'] + s['destination_subnets']))
     c('ProtectSubnet', not protect, 'ProtectSubnetに該当')

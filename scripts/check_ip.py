@@ -72,6 +72,24 @@ def inspect(s, label, sid, ips):
         all_ok &= check(s, item, ok, detail)
     return (all_ok, sorted(names))
 
+def subscription_environment(sid):
+    """管理グループの祖先から環境名を一意に特定する。"""
+    from uuid import UUID
+    sid = str(UUID(sid))
+    q = f"resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | where subscriptionId =~ '{sid}' | project chain=properties.managementGroupAncestorsChain"
+    rows = az('graph', 'query', '-q', q, '--subscriptions', sid)['data']
+    chain = rows[0].get('chain') if len(rows) == 1 else None
+    if not chain:
+        raise RuntimeError(f'管理グループ祖先情報未取得: {sid}')
+    log_inputs('management_group', {'subscription_id': sid, 'ancestors': chain})
+    allowed = {x.casefold(): x for x in ('Production', 'Sandbox', 'Staging')}
+    matches = {allowed[v.casefold()] for mg in chain
+               for v in (mg.get('name'), mg.get('displayName'))
+               if isinstance(v, str) and v.casefold() in allowed}
+    if len(matches) != 1:
+        raise RuntimeError(f'環境管理グループを一意に特定できません: {sid} / {sorted(matches)}')
+    return matches.pop()
+
 def run(s, r):
     """通信方向と対向先種別で分岐し、IP確認結果を状態辞書に格納する。"""
     # この処理が参照する申請値と前段の判定値を表示する。
@@ -84,6 +102,12 @@ def run(s, r):
     t = r['destination_system_type']
     log(f'通信方向: {d} / 対向先種別: {t}')
     sid = s['source_subscription_id']
+    # 申請元の環境は対向先種別にかかわらず取得する。
+    s['sourceSubEnv'] = subscription_environment(sid)
+    check(s, '申請元環境管理グループ', True, s['sourceSubEnv'])
+    if t == 'AzureSpoke環境':
+        s['destSubEnv'] = subscription_environment(s['destination_subscription_id'])
+        check(s, '対向先環境管理グループ', True, s['destSubEnv'])
     if d not in ('アウトバウンド', 'インバウンド'):
         raise ValueError('未定義の通信方向')
     if r['rule_type'] not in ('ネットワークルール', 'アプリケーションルール'):
@@ -94,13 +118,6 @@ def run(s, r):
     # Spokeの場合は親管理グループと対向先IPを確認する。
     if t == 'AzureSpoke環境':
         ds = s['destination_subscription_id']
-        q = f"resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | where subscriptionId =~ '{ds}' | project chain=properties.managementGroupAncestorsChain"
-        rows = az('graph', 'query', '-q', q)['data']
-        chain = rows[0]['chain'] if len(rows) == 1 else []
-        if not chain:
-            raise RuntimeError('親管理グループ未取得')
-        s['destSubEnv'] = chain[0]['name']
-        check(s, '対向先親管理グループ', True, s['destSubEnv'])
         b, s['destination_subnets'] = inspect(s, '対向先IP範囲', ds, r['source_ip'] if d == 'インバウンド' else destination(r, ds))
     elif t == 'インターネット':
         b = check(s, '対向先IP範囲', d == 'アウトバウンド', 'NotRequired' if d == 'アウトバウンド' else 'インターネットからのインバウンド')
