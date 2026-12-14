@@ -56,7 +56,7 @@ def priority(s):
     if s.get('rule_collection_priority') is not None: return s['rule_collection_priority']
     if s.get('rule_collection_expected_priority') is not None: return f'{s["rule_collection_expected_priority"]}（指定値・未確定）'
     candidates=sorted({x['candidate_priority'] for x in s.get('rule_collection_priority_candidates',[]) if x.get('available') and x.get('candidate_priority') is not None})
-    return ', '.join(map(str,candidates))+'（候補・未確定）' if candidates else '未確定'
+    return ','.join(map(str,candidates))+'（候補・未確定）' if candidates else '未確定'
 
 def overall_result(s):
     # 総合判定と各工程の独立した判定から、必要な対応を集約する。
