@@ -19,6 +19,11 @@ try:
     for k in ('source_ip', 'destination_ip', 'destination_fqdn', 'port_net', 'protocol_net', 'protocol_app'):
         r[k] = values(r[k]) if r.get(k) else []
         log(f'配列化 {k}: {r[k]}')
+    # Jiraのユーザー表記から角括弧以降を除き、表示名に統一する。
+    for k in ('reporter', 'destination_system_contact_person'):
+        if isinstance(r.get(k), str):
+            r[k] = r[k].split('[', 1)[0].strip()
+            log(f'表示名正規化 {k}: {r[k]}')
     # 必須7項目の型と空欄を確認する。
     for k in ('jira_issue_key', 'reporter', 'request_type', 'traffic_derection', 'rule_type', 'source_subscription_name', 'destination_system_type'):
         if not isinstance(r.get(k), str) or not r[k].strip():
