@@ -60,9 +60,6 @@ if s['decision'] in ('ERROR', 'CONTINUE'):
     sys.exit(1)
 
 
-import os
-
-
 def report_firewall_policy(s):
     """Firewall Policyの確認結果をGitHub Actions Summaryに出力する。"""
 
