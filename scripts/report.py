@@ -58,3 +58,114 @@ print(f"[report] END: {s['decision']}")
 # システムエラーまたは未完了の場合のみ異常終了する。
 if s['decision'] in ('ERROR', 'CONTINUE'):
     sys.exit(1)
+
+
+import os
+
+
+def report_firewall_policy(s):
+    """Firewall Policyの確認結果をGitHub Actions Summaryに出力する。"""
+
+    summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
+
+    if not summary_path:
+        return
+
+    def display(key, default='未取得'):
+        value = s.get(key)
+
+        if value is None or value == '':
+            return default
+
+        return (
+            str(value)
+            .replace('&', '&amp;')
+            .replace('<', '&lt;')
+            .replace('>', '&gt;')
+            .replace('|', '&#124;')
+            .replace('\n', ' ')
+            .replace('\r', ' ')
+        )
+
+    result = s.get('ResultFirewallPolicyCheck')
+    status = s.get('rule_collection_status')
+
+    environment = {
+        'Production': 'Production（本番）',
+        'Staging': 'Staging（ステージング）',
+        'Sandbox': 'Sandbox（開発）'
+    }.get(s.get('sourceSubEnv'), '未取得')
+
+    result_label = {
+        'OK': '🟢 OK',
+        'NG': '🔴 NG'
+    }.get(result, '⚪ 未実施')
+
+    target_resolved = s.get('rule_collection_target_resolved')
+
+    target_label = (
+        '確定' if target_resolved is True
+        else '未確定' if target_resolved is False
+        else '未取得'
+    )
+
+    lines = [
+        '',
+        '## Firewall Policy 確認結果',
+        '',
+        '| 項目 | 結果 |',
+        '| --- | --- |',
+        f'| 申請元サブスクリプション | {display("source_subscription_name")} |',
+        f'| 申請元環境 | {environment} |',
+        f'| ポリシー種別 | {display("firewall_policy_type")} |',
+        f'| Firewall Policy | {display("firewall_policy_name")} |',
+        f'| Firewall Policy ID | {display("firewall_policy_id")} |',
+        f'| 規則コレクショングループ | {display("rule_collection_group_name", "未確定")} |',
+        f'| 規則コレクション | {display("rule_collection_name")} |',
+        f'| 規則コレクション優先度 | {display("rule_collection_priority", "未確定")} |',
+        f'| 規則コレクション種別 | {display("rule_collection_type")} |',
+        f'| アクション | {display("rule_collection_action")} |',
+        f'| 既存ルール数 | {display("rule_collection_rule_count")} |',
+        f'| 既存・新規作成 | {display("rule_collection_status")} |',
+        f'| 格納先確定 | {target_label} |',
+        f'| 精査結果 | {result_label} |',
+        ''
+    ]
+
+    # 規則コレクションの判定結果に応じたメッセージ
+    if result == 'NG':
+
+        lines.append(
+            '> ❌ Firewall Policyの格納先に問題があります。'
+            '精査結果を確認してください。'
+        )
+
+    elif result == 'OK' and status == '既存':
+
+        lines.append(
+            '> ✅ 既存の規則コレクションを使用します。'
+        )
+
+    elif result == 'OK' and status == '新規作成':
+
+        lines.append(
+            '> ⚠️ 規則コレクションの新規作成が必要です。'
+        )
+
+        if not target_resolved:
+            lines.append(
+                '> 作成先の規則コレクショングループと'
+                '優先度は未確定です。'
+            )
+
+    else:
+
+        lines.append(
+            '> Firewall Policyの確認結果が取得できていません。'
+        )
+
+    lines.append('')
+
+    # 既存のサマリーを上書きせず追記する。
+    with open(summary_path, 'a', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
