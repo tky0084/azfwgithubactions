@@ -1,7 +1,6 @@
 from common import *
 import ipaddress
 import re
-from uuid import UUID
 
 PRIVATE = [ipaddress.IPv4Network(x) for x in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')]
 
@@ -14,22 +13,15 @@ def graph(q, *args):
 def resolve(fqdn, sid):
     if not re.fullmatch(r'[A-Za-z0-9_.-]+', fqdn): return []
     f = fqdn.rstrip('.')
-    queries = [f"dnsresources | where type =~ 'microsoft.network/privatednszones/a' | extend zone=extract(@'/privateDnsZones/([^/]+)/',1,id) | mv-expand record=properties.aRecords | extend fqdn=strcat(name,'.',zone), ipv4Address=tostring(record.ipv4Address) | where fqdn =~ '{f}' | project ipv4Address", f"resources | where type =~ 'microsoft.network/networkinterfaces' | mv-expand conf=properties.ipConfigurations | mv-expand fqdn=conf.properties.privateLinkConnectionProperties.fqdns | where tostring(fqdn) =~ '{f}' | project ipv4Address=tostring(conf.properties.privateIPAddress)"]
+    queries = [
+        f"dnsresources | where type =~ 'microsoft.network/privatednszones/a' | extend zone=extract(@'/privateDnsZones/([^/]+)/',1,id) | mv-expand record=properties.aRecords | extend fqdn=strcat(name,'.',zone), ipv4Address=tostring(record.ipv4Address) | where fqdn =~ '{f}' | project ipv4Address",
+        f"resources | where type =~ 'microsoft.network/networkinterfaces' | mv-expand conf=properties.ipConfigurations | mv-expand fqdn=conf.properties.privateLinkConnectionProperties.fqdns | where tostring(fqdn) =~ '{f}' | project ipv4Address=tostring(conf.properties.privateIPAddress)"
+    ]
     for q in queries:
         # 共有Private DNS Zoneも検索する従来仕様。
         ips = sorted({x['ipv4Address'] for x in graph(q) if x.get('ipv4Address')})
         if ips: return ips
     return []
-
-def subscription_environment(sid):
-    sid = str(UUID(sid))
-    q = f"resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | where subscriptionId =~ '{sid}' | project chain=properties.managementGroupAncestorsChain"
-    rows = graph(q, '--subscriptions', sid)
-    chain = rows[0].get('chain') if len(rows) == 1 else None
-    allowed = {x.casefold(): x for x in ('Production', 'Sandbox', 'Staging')}
-    matches = {allowed[v.casefold()] for mg in (chain or []) for v in (mg.get('name'), mg.get('displayName')) if isinstance(v, str) and v.casefold() in allowed}
-    if len(matches) != 1: raise RuntimeError('環境管理グループを一意に特定できません: ' + sid)
-    return matches.pop()
 
 def inspect(s, label, sid, inputs, kind, mode):
     nets = az('network', 'vnet', 'list', '--subscription', sid) if mode == 'private' else []
@@ -57,7 +49,8 @@ def inspect(s, label, sid, inputs, kind, mode):
                                     row['matches'].append({'vnet_name': v['name'], 'vnet_id': v.get('id'), 'subnet_name': sub['name'], 'subnet_id': sub.get('id')})
                         if row['matches']:
                             row.update(result='OK', detail=', '.join(m['vnet_name'] + ' / ' + m['subnet_name'] for m in row['matches']))
-                        else: row['detail'] = 'サブネット範囲外'
+                        else:
+                            row['detail'] = 'サブネット範囲外'
                 except ValueError:
                     row['detail'] = '名前解決不可' if ip is None else 'IPv4形式不正'
             rows.append(row)
@@ -68,37 +61,51 @@ def inspect(s, label, sid, inputs, kind, mode):
 
 def run(s, r):
     if r['request_type'] not in ('新規','追加・変更','追加','変更'):
-        s['decision'] = 'HEARING'; return
+        s['decision'] = 'HEARING'
+        s['ResultSystemcheck'] = 'NG'
+        return
+
     d, t = r['traffic_derection'], r['destination_system_type']
     if d not in ('アウトバウンド','インバウンド'): raise ValueError('未定義の通信方向')
     if r['rule_type'] not in ('ネットワークルール','アプリケーションルール'): raise ValueError('未定義のルール種別')
-    sid = s['source_subscription_id']; ds = s.get('destination_subscription_id')
-    s['sourceSubEnv'] = subscription_environment(sid)
-    s['destSubEnv'] = subscription_environment(ds) if t == 'AzureSpoke環境' else r.get('destination_environment')
+
+    # check_rbac.pyで取得済みのサブスクリプションIDを参照する。
+    sid = s['source_subscription_id']
+    ds = s.get('destination_subscription_id')
+
     kind = 'FQDN' if r['rule_type'] == 'アプリケーションルール' else r.get('destination_type')
     if kind not in ('IPv4','FQDN'): raise ValueError('未定義の宛先種別')
     public = r.get('private_or_public') == 'パブリック通信'
     if t == 'AzureSpoke環境' and r.get('private_or_public') not in ('プライベート通信','パブリック通信'): raise ValueError('通信区分不正')
+
     outbound = d == 'アウトバウンド'
     src_sid, dst_sid = (sid, ds) if outbound else (ds, sid)
     src_mode = 'private' if outbound or t == 'AzureSpoke環境' else 'external'
     dst_mode = ('public' if public and t == 'AzureSpoke環境' else 'private') if not outbound or t == 'AzureSpoke環境' else 'external'
     src_label, dst_label = ('申請元IP範囲','対向先IP範囲') if outbound else ('対向先IP範囲','申請元IP範囲')
+
     src = inspect(s, src_label, src_sid, r['source_ip'], 'IPv4', src_mode)
     s['source_ip_results'] = src
+
     dst = inspect(s, dst_label, dst_sid, r['destination_fqdn' if kind == 'FQDN' else 'destination_ip'], kind, dst_mode)
     s['destination_ip_results'] = dst
+
     def names(rows): return sorted({m['subnet_name'] for row in rows for m in row['matches']})
     s['source_subnets'], s['destination_subnets'] = (names(src), names(dst)) if outbound else (names(dst), names(src))
+
     def good(rows, mode): return bool(rows) and (mode == 'external' or all(x['result'] == 'OK' for x in rows))
     a, b = good(src, src_mode), good(dst, dst_mode)
-    if t == 'インターネット' and not outbound: a = False
+
+    if t == 'インターネット' and not outbound:
+        a = False
     elif t not in ('AzureSpoke環境','インターネット'):
         external_ok = bool(r.get('destination_environment')) and (r.get('destination_platform') not in ('C-MAC','G-MAC') or bool(r.get('subnet_name_cmac_gmac')))
         if outbound: b = b and external_ok
         else: a = a and external_ok
+
     s['destIPcheckResult'] = 'OK' if (b if outbound else a) else 'NG'
     s['ResultSystemcheck'] = 'OK' if a and b else 'NG'
     if not (a and b): s['decision'] = 'HEARING'
 
-if __name__ == '__main__': stage(run, allowed_decisions=('CONTINUE','HEARING'), preserve_decision=True, result_key='ResultSystemcheck')
+if __name__ == '__main__':
+    stage(run, allowed_decisions=('CONTINUE','HEARING'), preserve_decision=True, result_key='ResultSystemcheck')
