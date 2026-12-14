@@ -1,14 +1,12 @@
 
 """Firewall Policy確認：
-申請元環境と通信方向から対象ポリシーを特定する。
+申請元環境とpolicy_targetから対象ポリシーを特定する。
 規則コレクションの存在を確認し、既存・新規作成を判定する。
 状態ファイル: approval-state.json（リポジトリルート）
 """
 
 from common import *
 
-
-# 環境ごとのFirewall Policy定義
 
 # 環境ごとのFirewall Policy定義
 FIREWALL_POLICIES = {
@@ -69,27 +67,38 @@ def subscription_name(sid):
     return name
 
 
-def select_policy(environment, direction):
-    """申請元環境と通信方向から対象ポリシーを選定する。"""
+def select_policy(environment, policy_target):
+    """申請元環境と前段の判定から対象ポリシーを選定する。"""
 
     if environment not in FIREWALL_POLICIES:
         raise ValueError(
             f'未定義の環境: {environment}'
         )
 
-    # インバウンドは親、アウトバウンドは子を選定する。
-    if direction == 'インバウンド':
+    # 開発環境は常に子ポリシーを使用する。
+    if environment == 'Sandbox':
+        policy_type = 'child'
+
+    # 本番・ステージング環境は前段の判定を利用する。
+    elif policy_target == 'PARENT':
         policy_type = 'parent'
 
-    elif direction == 'アウトバウンド':
+    elif policy_target == 'CHILD':
         policy_type = 'child'
 
     else:
         raise ValueError(
-            f'未定義の通信方向: {direction}'
+            f'未定義のポリシー種別: {policy_target}'
         )
 
     policy_id = FIREWALL_POLICIES[environment][policy_type]
+
+    log(
+        f'Firewall Policy選定: '
+        f'{environment} / {policy_target} / {policy_type}'
+    )
+
+    log(f'対象Firewall Policy ID: {policy_id}')
 
     return policy_type, policy_id
 
@@ -97,10 +106,16 @@ def select_policy(environment, direction):
 def get_policy(policy_id):
     """Firewall Policyの情報を取得する。"""
 
-    return az(
+    log(f'Firewall Policy取得開始: {policy_id}')
+
+    policy = az(
         'network', 'firewall', 'policy', 'show',
         '--ids', policy_id
     )
+
+    log(f'Firewall Policy取得完了: {policy["name"]}')
+
+    return policy
 
 
 def get_collection_groups(policy_id):
@@ -120,7 +135,15 @@ def get_collection_groups(policy_id):
         '--policy-name', policy_name
     )
 
-    log(f'規則コレクショングループ取得件数: {len(groups)}')
+    if not isinstance(groups, list):
+        raise RuntimeError(
+            '規則コレクショングループの取得結果が不正'
+        )
+
+    log(
+        f'規則コレクショングループ取得件数: '
+        f'{len(groups)}'
+    )
 
     return groups
 
@@ -134,13 +157,28 @@ def find_collection(groups, collection_name):
 
         group_name = group['name']
 
-        log(f'規則コレクショングループ確認: {group_name}')
+        log(
+            f'規則コレクショングループ確認: '
+            f'{group_name}'
+        )
 
-        for collection in group.get('ruleCollections', []):
+        # 規則コレクション情報が取得できているか確認する。
+        if not isinstance(group.get('ruleCollections'), list):
+            raise RuntimeError(
+                f'規則コレクション情報未取得: {group_name}'
+            )
 
-            log(f'規則コレクション確認: {collection["name"]}')
+        for collection in group['ruleCollections']:
 
-            if collection['name'].casefold() != collection_name.casefold():
+            log(
+                f'規則コレクション確認: '
+                f'{collection["name"]}'
+            )
+
+            if (
+                collection['name'].casefold()
+                != collection_name.casefold()
+            ):
                 continue
 
             matches.append({
@@ -154,6 +192,8 @@ def find_collection(groups, collection_name):
                 ).get('type'),
                 'rules': collection.get('rules', [])
             })
+
+    log(f'対象規則コレクション検出件数: {len(matches)}')
 
     return matches
 
@@ -176,7 +216,9 @@ def run(s, r):
         for k in (
             'source_subscription_id',
             'sourceSubEnv',
+            'destSubEnv',
             'ResultSystemcheck',
+            'policy_target',
             'decision'
         )
     })
@@ -185,15 +227,36 @@ def run(s, r):
     if r['request_type'] not in (
         '新規', '追加・変更', '追加', '変更'
     ):
+        s['ResultFirewallPolicyCheck'] = 'SKIP'
+
+        log('対象外の申請種別のためスキップ')
+
         return
 
-    sid = s['source_subscription_id']
-    environment = s.get('sourceSubEnv')
-    direction = r['traffic_derection']
-
+    # 初期値を設定する。
     s['ResultFirewallPolicyCheck'] = 'NG'
+    s['rule_collection_target_resolved'] = False
 
-    # 申請元環境が定義されているか確認する。
+    # 申請元情報と前段のポリシー判定を取得する。
+    sid = s.get('source_subscription_id')
+    environment = s.get('sourceSubEnv')
+    policy_target = s.get('policy_target')
+
+    # 申請元サブスクリプションIDの確認。
+    if not sid:
+
+        check(
+            s,
+            '申請元サブスクリプション',
+            False,
+            'サブスクリプションID未取得'
+        )
+
+        s['decision'] = 'HEARING'
+
+        return
+
+    # 申請元環境の確認。
     if environment not in FIREWALL_POLICIES:
 
         check(
@@ -204,6 +267,7 @@ def run(s, r):
         )
 
         s['decision'] = 'HEARING'
+
         return
 
     # 申請元サブスクリプション名を取得する。
@@ -216,10 +280,12 @@ def run(s, r):
 
     s['rule_collection_name'] = collection_name
 
+    log(f'検索対象規則コレクション: {collection_name}')
+
     # 対象Firewall Policyを選定する。
     policy_type, policy_id = select_policy(
         environment,
-        direction
+        policy_target
     )
 
     policy_type_label = (
@@ -228,12 +294,16 @@ def run(s, r):
         else '子ポリシー'
     )
 
+    # 選定結果を状態ファイルに格納する。
+    s['policy_target'] = policy_type.upper()
+    s['firewall_policy_id'] = policy_id
+    s['firewall_policy_type'] = policy_type_label
+
     # Firewall Policy情報を取得する。
     policy = get_policy(policy_id)
 
     s['firewall_policy_id'] = policy['id']
     s['firewall_policy_name'] = policy['name']
-    s['firewall_policy_type'] = policy_type_label
 
     check(
         s,
@@ -245,19 +315,24 @@ def run(s, r):
     # 規則コレクショングループ一覧を取得する。
     groups = get_collection_groups(policy_id)
 
+    s['rule_collection_group_count'] = len(groups)
+
     # 対象規則コレクションを検索する。
     matches = find_collection(
         groups,
         collection_name
     )
 
-    # 規則コレクションが存在しない場合
+    # 規則コレクションが存在しない場合。
     if not matches:
 
         s['rule_collection_status'] = '新規作成'
         s['rule_collection_group_name'] = None
         s['rule_collection_group_id'] = None
         s['rule_collection_priority'] = None
+        s['rule_collection_type'] = None
+        s['rule_collection_action'] = None
+        s['rule_collection_rule_count'] = 0
 
         check(
             s,
@@ -266,10 +341,10 @@ def run(s, r):
             f'{collection_name} / 新規作成が必要'
         )
 
-        # 新規作成するグループと優先度は未確定。
+        # 作成先グループと優先度は未確定。
         s['rule_collection_target_resolved'] = False
 
-    # 同名の規則コレクションが複数存在する場合
+    # 同名の規則コレクションが複数存在する場合。
     elif len(matches) > 1:
 
         s['rule_collection_status'] = '複数存在'
@@ -288,9 +363,10 @@ def run(s, r):
         )
 
         s['decision'] = 'HEARING'
+
         return
 
-    # 規則コレクションが一意に存在する場合
+    # 規則コレクションが一意に存在する場合。
     else:
 
         match = matches[0]
@@ -309,17 +385,18 @@ def run(s, r):
 
         # Allowのフィルター規則コレクションであることを確認する。
         compatible = (
-            match['collection_type'] == 'FirewallPolicyFilterRuleCollection'
+            match['collection_type']
+            == 'FirewallPolicyFilterRuleCollection'
             and match['collection_action'] == 'Allow'
         )
 
-        # ネットワークルールとアプリケーションルールの
-        # 混在を防止する。
+        # 申請されたルール種別を確認する。
         expected_rule_type = {
             'ネットワークルール': 'NetworkRule',
             'アプリケーションルール': 'ApplicationRule'
         }.get(r['rule_type'])
 
+        # 既存ルールと申請されたルールの種別を確認する。
         compatible = (
             compatible
             and expected_rule_type is not None
@@ -344,29 +421,47 @@ def run(s, r):
         )
 
         if not compatible:
+
             s['decision'] = 'HEARING'
+
             return
 
-    # 判定結果を格納する。
+    # Firewall Policy確認結果を格納する。
     s['ResultFirewallPolicyCheck'] = 'OK'
 
+    # 最終判定は前段のNORMAL_APPROVALまたはESCALATEを維持する。
     log_inputs('firewall_policy_result', {
         k: s.get(k)
         for k in (
             'source_subscription_name',
             'sourceSubEnv',
+            'policy_target',
             'firewall_policy_id',
             'firewall_policy_name',
             'firewall_policy_type',
+            'rule_collection_group_count',
             'rule_collection_group_name',
+            'rule_collection_group_id',
             'rule_collection_name',
             'rule_collection_status',
             'rule_collection_priority',
+            'rule_collection_type',
+            'rule_collection_action',
+            'rule_collection_rule_count',
             'rule_collection_target_resolved',
-            'ResultFirewallPolicyCheck'
+            'ResultFirewallPolicyCheck',
+            'decision'
         )
     })
 
 
 if __name__ == '__main__':
-    stage(run)
+    stage(
+        run,
+        allowed_decisions=(
+            'NORMAL_APPROVAL',
+            'ESCALATE'
+        ),
+        preserve_decision=True,
+        result_key='ResultFirewallPolicyCheck'
+    )
