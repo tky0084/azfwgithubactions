@@ -89,9 +89,8 @@ def run(s, r):
         if not r['port_net']:
             invalid.append('未入力')
         answer = r.get('port_22_3339_usage')
-        detail = [f'NG入力値 (port_net): {"、".join(port_reasons) or "なし"}',
-                  f'不正入力 (port_net): {"、".join(invalid) or "なし"}',
-                  f'申請者の利用要否回答: {answer}']
+        detail = [f'NG入力値: {"、".join(port_reasons) or "なし"}',
+                  f'チケットの申請内容: {answer}']
         if answer != '不要':
             detail.append('NG入力値 (port_22_3339_usage): ' + str(answer) + '（期待値: 不要）')
         c('22・3389番通信', not hits and not invalid and answer == '不要', ' / '.join(detail))
