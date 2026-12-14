@@ -1,3 +1,4 @@
+
 name: jira_dispatch
 run-name: jira-dispatch-${{ github.run_id }}
 
@@ -7,6 +8,7 @@ on:
       request_data:
         required: true
         type: string
+
 concurrency:
   group: jira-dispatch-${{ fromJSON(inputs.request_data).jira_issue_key }}
   cancel-in-progress: false
@@ -20,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
       - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -42,6 +45,9 @@ jobs:
 
       - name: Check restricted traffic
         run: python scripts/check_restricted.py
+
+      - name: Check Firewall Policy
+        run: python scripts/check_firewall_policy.py
 
       - name: Report
         if: ${{ always() && hashFiles('approval-state.json') != '' }}
