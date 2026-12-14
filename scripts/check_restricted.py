@@ -1,73 +1,119 @@
+
+"""Firewall Policy確認：
+申請元環境と通信方向から対象ポリシーを特定する。
+規則コレクションの存在を確認し、既存・新規作成を判定する。
+状態ファイル: approval-state.json（リポジトリルート）
+"""
+
 from common import *
-import ipaddress
-import re
+
+
+# 環境ごとのFirewall Policy定義
+
+# 環境ごとのFirewall Policy定義
+FIREWALL_POLICIES = {
+    'Production': {
+        'parent': (
+            '/subscriptions/43fa8ed1-43a0-4962-ae68-07d4c730a15c'
+            '/resourceGroups/rg-test-prod-spoke-01'
+            '/providers/Microsoft.Network/firewallPolicies'
+            '/azfwp-test-prod-default-01'
+        ),
+        'child': (
+            '/subscriptions/43fa8ed1-43a0-4962-ae68-07d4c730a15c'
+            '/resourceGroups/rg-test-prod-spoke-01'
+            '/providers/Microsoft.Network/firewallPolicies'
+            '/azfwp-test-prod-outbound-01'
+        )
+    },
+    'Staging': {
+        'parent': (
+            '/subscriptions/c6747f3a-f7aa-46ca-afc6-28942c8df653'
+            '/resourceGroups/rg-spoke-prod-test-01'
+            '/providers/Microsoft.Network/firewallPolicies'
+            '/azfwp-test-stg-default-01'
+        ),
+        'child': (
+            '/subscriptions/c6747f3a-f7aa-46ca-afc6-28942c8df653'
+            '/resourceGroups/rg-spoke-prod-test-01'
+            '/providers/Microsoft.Network/firewallPolicies'
+            '/azfwp-test-stg-outobund-01'
+        )
+    },
+    'Sandbox': {
+        'child': (
+            '/subscriptions/efc2867d-163d-4456-aeb2-f665ba83e386'
+            '/resourceGroups/rg-test-sand-test-01'
+            '/providers/Microsoft.Network/firewallPolicies'
+            '/azfwp-test-sand-outbound-01'
+        )
+    }
+}
+
+
+RULE_TYPES = {'ネットワークルール':'NetworkRule','アプリケーションルール':'ApplicationRule'}
+
+def hearing(s, detail):
+    check(s, 'Firewall Policy格納先', False, detail)
+    s.update(decision='HEARING', ResultFirewallPolicyCheck='NG', rule_collection_target_resolved=False, firewall_guidance_reason=detail)
 
 def run(s, r):
-    if r.get('request_type') not in ('新規','追加・変更','追加','変更'): return
-    results = []
-    def c(name, ok, detail=''):
-        results.append(check(s, name, ok, detail))
-    c('セキュリティチェックリスト', r.get('security_checklist_status') == '双方完了済み')
-    env = s.get('sourceSubEnv'); dest = s.get('destSubEnv')
-    allowed = ('Production','Staging','Sandbox')
-    if r.get('destination_system_type') == 'AzureSpoke環境':
-        same = env == dest if env in allowed and dest in allowed else None
-    else:
-        same = r.get('cross_environment_communication') == '同じ環境間通信' if r.get('cross_environment_communication') in ('同じ環境間通信','異なる環境間通信') else None
-    c('環境間通信', same, f'{env} / {dest}')
-    names = s.get('source_subnets', []) + s.get('destination_subnets', [])
-    protect_names = sorted({x for x in names if x.casefold() == 'protectsubnet'})
-    rows = s.get('source_ip_results', []) + s.get('destination_ip_results', [])
-    complete = s.get('ResultSystemcheck') == 'OK' and bool(rows) and all(x['result'] == 'OK' for x in rows)
-    protect = True if protect_names else False if complete else None
-    c('ProtectSubnet', None if protect is None else not protect, ', '.join(protect_names))
-    private = r.get('destination_system_type') == 'クラウド・オンプレミス環境' and r.get('destination_platform') in ('C-MAC','G-MAC') and '-pr-' in (r.get('subnet_name_cmac_gmac') or '').lower()
-    restricted = protect is True or private or r.get('protect_subnet_communication') != '双方に該当なし'
-    c('Private×Private / Public×Private', False if restricted else None if protect is None else True)
-    reasons = []
-    if r.get('minimum_scope_specification') != '該当なし': reasons.append('申請項目が該当なしではない')
-    fqdn = r.get('rule_type') == 'アプリケーションルール' or r.get('destination_type') == 'FQDN'
-    for k in ('source_ip',) if fqdn else ('source_ip','destination_ip'):
-        for x in r.get(k, []):
-            try:
-                if ipaddress.IPv4Network(x, strict=False).prefixlen <= 24: reasons.append(f'{k}: {x}')
-            except ValueError: reasons.append(f'{k}: {x}')
-    for k in (['destination_fqdn'] if fqdn else []) + (['port_net'] if r.get('rule_type') == 'ネットワークルール' else []):
-        if '*' in r.get(k, []): reasons.append(k + ': *')
-    c('最小範囲', not reasons, ' / '.join(reasons))
-    hits = set(); invalid = []; port_reasons = []; port_results = []
-    if r.get('rule_type') == 'ネットワークルール':
-        for p in r.get('port_net', []):
-            matched = []; valid = True
-            if p == '*': matched = [22,3389]
-            elif not re.fullmatch(r'[0-9]+(?:-[0-9]+)?', p): valid = False
-            else:
-                try:
-                    a, b = int(p.split('-')[0]), int(p.split('-')[-1])
-                    valid = 1 <= a <= b <= 65535
-                    if valid: matched = [x for x in (22,3389) if a <= x <= b]
-                except ValueError: valid = False
-            if not valid: invalid.append(p)
-            hits.update(matched)
-            if matched: port_reasons.append(f'{p}（制限対象: {matched}）')
-            port_results.append({'port': p, 'result': 'OK' if valid and not matched else 'NG', 'restricted_ports': matched})
-            log_inputs('port_result', port_results[-1])
-        if not port_results: invalid.append('未入力')
-        c('22・3389番通信', not hits and not invalid and r.get('port_22_3339_usage') == '不要', f'制限ポート: {sorted(hits)} / 不正入力: {invalid} / 申請回答: {r.get("port_22_3339_usage")}')
-    elif r.get('rule_type') == 'アプリケーションルール': c('22・3389番通信', True, '対象外')
-    else: c('22・3389番通信', None)
-    s.update(port_results=port_results, restricted_ports=sorted(hits), invalid_port_inputs=invalid, restricted_port_inputs=port_reasons, protect_subnet_detected=protect, protect_subnet_names=protect_names)
-    decision = 'ESCALATE' if False in results else 'HEARING' if None in results else 'NORMAL_APPROVAL'
-    s['restricted_decision'] = decision
-    s['decision'] = 'HEARING' if None in results else decision
-    if env == 'Sandbox': target, reason = 'CHILD', '開発環境のため子ポリシー'
-    elif env not in allowed: target, reason = None, '環境未確定'
-    elif hits: target, reason = 'PARENT', f'制限ポート検出: {sorted(hits)}'
-    elif protect is True: target, reason = 'PARENT', 'ProtectSubnet通信を検出'
-    elif protect is None: target, reason = None, 'ProtectSubnet判定不可'
-    else: target, reason = 'CHILD', '親ポリシー対象の制限通信なし'
-    s.update(policy_target=target, policy_target_reason=reason)
-    if decision == 'ESCALATE':
-        s['escalation_message'] = 'セキュリティ部門へ確認依頼: ' + r['jira_issue_key'] + '\n' + '\n'.join(x['item'] + ': ' + x['detail'] for x in s['checks'] if x['result'] == 'NG')
+    if r.get('request_type') not in ('新規','追加・変更','追加','変更'):
+        s['ResultFirewallPolicyCheck']='SKIP'; return
+    s.update(ResultFirewallPolicyCheck='NG', rule_collection_target_resolved=False, firewall_rule_status='未確認', rule_collection_status='未確認', rule_collection_action='Allow', rule_collection_priority_candidates=[])
+    sid=s.get('source_subscription_id'); env=s.get('sourceSubEnv'); target=s.get('policy_target')
+    rule_type=RULE_TYPES.get(r.get('rule_type'))
+    name=r.get('new_rule_no' if r['request_type']=='新規' else 'target_rule_name')
+    s['firewall_rule_name']=name
+    if not sid or env not in FIREWALL_POLICIES or target not in ('PARENT','CHILD') or not rule_type:
+        hearing(s,'格納先選定に必要な情報が不足'); return
+    sub=az('account','show','--subscription',sid)['name']; s['source_subscription_name']=sub
+    parent=target=='PARENT' and env!='Sandbox'
+    policy_id=FIREWALL_POLICIES[env]['parent' if parent else 'child']
+    s.update(firewall_policy_id=policy_id, firewall_policy_name=policy_id.split('/')[-1], firewall_policy_type='親ポリシー' if parent else '子ポリシー')
+    fixed=None
+    if not parent: collection_name='rg-'+sub
+    elif rule_type=='ApplicationRule':
+        s.update(firewall_design_required=True, rule_collection_status='設計検討'); hearing(s,'親ポリシー用アプリケーションルール専用コレクションの設計が必要'); return
+    elif set(s.get('restricted_ports',[])) & {22,3389}: collection_name='rc-allow-allremote-exemption'; fixed=100
+    elif s.get('protect_subnet_detected') is True: collection_name='rc-allow-protect-exemption'; fixed=500
+    else: hearing(s,'親ポリシーの選定理由が不明'); return
+    s.update(rule_collection_name=collection_name, rule_collection_expected_priority=fixed)
+    policy=az('network','firewall','policy','show','--ids',policy_id)
+    s.update(firewall_policy_name=policy['name'],firewall_policy_id=policy['id'])
+    parts=policy_id.strip('/').split('/')
+    groups=az('network','firewall','policy','rule-collection-group','list','--subscription',parts[1],'--resource-group',parts[3],'--policy-name',parts[-1])
+    if not isinstance(groups,list) or any(not isinstance(g.get('ruleCollections'),list) for g in groups): raise RuntimeError('規則コレクション取得結果不正')
+    matches=[(g,c) for g in groups for c in g['ruleCollections'] if c['name'].casefold()==collection_name.casefold()]
+    if len(matches)>1:
+        s['rule_collection_status']='複数存在'; hearing(s,'同名規則コレクションが複数存在'); return
+    if not matches:
+        s.update(rule_collection_status='新規作成',firewall_rule_status='未作成')
+        for g in groups:
+            used={int(c['priority']) for c in g['ruleCollections']}
+            candidate=fixed if fixed is not None else next((i for i in range(100,65001,100) if i not in used),None)
+            s['rule_collection_priority_candidates'].append(dict(group_name=g['name'],candidate_priority=candidate,available=candidate is not None and candidate not in used,used_priorities=sorted(used)))
+        hearing(s,'規則コレクション未作成。作成先グループのヒアリングが必要' if r['request_type']=='新規' else '変更対象の規則コレクションが存在しない'); return
+    g,c=matches[0]; priority=int(c['priority'])
+    s.update(rule_collection_status='既存',rule_collection_name=c['name'],rule_collection_priority=priority,rule_collection_group_name=g['name'],rule_collection_group_id=g.get('id'),rule_collection_actual_action=(c.get('action') or {}).get('type'))
+    rules=c.get('rules')
+    if not isinstance(rules,list): raise RuntimeError('既存ルール情報未取得')
+    found=[x for x in rules if isinstance(name,str) and x['name'].casefold()==name.casefold()]
+    s['firewall_rule_status']='複数存在' if len(found)>1 else '既存' if found else '未作成' if name else '未確認'
+    reasons=[]
+    if c.get('ruleCollectionType')!='FirewallPolicyFilterRuleCollection': reasons.append('コレクション種別不一致')
+    if s['rule_collection_actual_action']!='Allow': reasons.append('実機アクションがAllowではない')
+    if fixed is not None and priority!=fixed: reasons.append('固定優先度不一致')
+    if any(x.get('ruleType')!=rule_type for x in rules): reasons.append('ルール種別不一致')
+    if sum(int(x['priority'])==priority for x in g['ruleCollections'])>1: reasons.append('優先度重複')
+    if not isinstance(name,str) or not name.strip(): reasons.append('ルール名未入力')
+    elif len(found)>1: reasons.append('同名ルール複数存在')
+    elif r['request_type']=='新規' and found: reasons.append('新規申請だが同名ルールが存在')
+    elif r['request_type']!='新規' and not found: reasons.append('変更対象ルールが存在しない')
+    if s.get('policy_target_provisional'): reasons.append('ポリシー選定は暫定')
+    if reasons: hearing(s,' / '.join(reasons)); return
+    s.update(ResultFirewallPolicyCheck='OK',rule_collection_target_resolved=True,firewall_guidance_reason='格納先確認済み')
+    check(s,'Firewall Policy格納先',True,collection_name)
 
-if __name__ == '__main__': stage(run, allowed_decisions=('CONTINUE','HEARING','ESCALATE','NORMAL_APPROVAL'), preserve_decision=True)
+if __name__=='__main__':
+    stage(run,allowed_decisions=('NORMAL_APPROVAL','ESCALATE','HEARING'),preserve_decision=True,result_key='ResultFirewallPolicyCheck')

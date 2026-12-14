@@ -61,10 +61,11 @@ def render(s):
     if status=='新規作成': name+='（新規作成）'
     protocols=values(r.get('protocol_net')) if net else values(r.get('protocol_app')) if app else None
     ports=values(r.get('port_net')) if net else [x.partition(':')[2] for x in protocols if ':' in x] if app else None
-    fields=[('環境区分',env[1]),('AzureFirewallポリシー名',s.get('firewall_policy_name')),('ルール区分',r.get('rule_type')),('新規作成の要否',{'既存':'不要','新規作成':'必要'}.get(status)),('規則コレクション名',name),('優先度',priority(s)),('Allow/Deny',s.get('rule_collection_action')),('ルール名',s.get('firewall_rule_name') or r.get('new_rule_no' if r.get('request_type')=='新規' else 'target_rule_name')),('送信元IPアドレス',values(r.get('source_ip'))),('ポート',ports),('プロトコル',protocols),('宛先IPアドレス',values(r.get('destination_ip')) if ipv4 else '対象外' if fqdn else None),('宛先FQDN',values(r.get('destination_fqdn')) if fqdn else '対象外' if ipv4 else None)]
+    fields=[('環境区分',env[1]),('AzureFirewallポリシー名',s.get('firewall_policy_name')),('ルール区分',r.get('rule_type')),('新規作成の要否',{'既存':'不要','新規作成':'必要'}.get(status)),('規則コレクション名',name),('優先度',priority(s)),('Allow/Deny','Allow'),('ルール名',s.get('firewall_rule_name') or r.get('new_rule_no' if r.get('request_type')=='新規' else 'target_rule_name')),('ルールの存在有無',s.get('firewall_rule_status')),('送信元IPアドレス',values(r.get('source_ip'))),('ポート',ports),('プロトコル',protocols),('宛先IPアドレス',values(r.get('destination_ip')) if ipv4 else '対象外' if fqdn else None),('宛先FQDN',values(r.get('destination_fqdn')) if fqdn else '対象外' if ipv4 else None)]
     lines+=['','# ルール作成パラメータ','']+[field(k,v) for k,v in fields]
+    if s.get('policy_target_provisional'): lines+=['','※ 格納先は暫定候補です。制限通信の確認後に確定してください。']
     if s.get('decision')=='HEARING' and s.get('firewall_guidance_reason'): lines+=['','※ '+display(s['firewall_guidance_reason'])]
-    if s.get('decision')!='NORMAL_APPROVAL': lines+=['','※ 承認・確認完了までルール投入不可。']
+    lines+=['','※ 承認・確認完了までルール投入不可。']
     return '\n'.join(lines)+'\n'
 
 def main():
