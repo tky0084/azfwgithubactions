@@ -1,25 +1,73 @@
+"""制限通信：6項目を確認し、通常承認またはエスカレーションと投入先候補を判定する。
+状態ファイル: approval-state.json（リポジトリルート）
+"""
+
 from common import *
-def assigned(sid, person):
-    # Jiraの表示名部分で照合。重複名は承認しない。
-    name=person.split('[')[0].strip()
-    users=az('ad','user','list','--filter',"displayName eq '"+name.replace("'","''")+"'")
-    if len(users)!=1: return False,'表示名が未検出または重複'
-    uid=users[0]['id']
-    rows=az('role','assignment','list','--subscription',sid,'--all','--fill-principal-name','false')
-    # 直接割当のみ。グループ・上位MG継承は対象外。
-    hits=[x['scope'] for x in rows if x.get('principalId','').lower()==uid.lower() and (x['scope'].lower()==('/subscriptions/'+sid).lower() or x['scope'].lower().startswith(('/subscriptions/'+sid+'/').lower()))]
-    return bool(hits), ', '.join(hits) or '直接割当なし'
-def run(s,r):
-    sid=subscription(r['source_subscription_name']); s['source_subscription_id']=sid
-    ok,detail=assigned(sid,r['reporter']); s['srcRBAC']='OK' if check(s,'申請者RBAC',ok,detail) else 'NG'
-    t=r['destination_system_type']
-    if t=='インターネット': ok,detail=True,'確認不要'
-    elif t=='クラウド・オンプレミス環境':
-        ok=bool(r.get('destination_system_contact_person') and '@' in r.get('destination_system_contact_email','')); detail='連絡先の入力確認（本人性は未確認）'
-    elif t=='AzureSpoke環境':
-        s['destination_subscription_id']=subscription(r['destination_subscription_name']); ok,detail=assigned(s['destination_subscription_id'],r['destination_system_contact_person'])
-    else: raise ValueError('未定義の対向先種別')
-    s['destRBAC']='OK' if check(s,'対向先承認者RBAC',ok,detail) else 'NG'
-    s['ResultRBAC']='OK' if s['srcRBAC']==s['destRBAC']=='OK' else 'NG'
-    if s['ResultRBAC']=='NG': s['decision']='RETURN'
-if __name__=='__main__': stage(run)
+import ipaddress, re
+
+def run(s, r):
+    """申請情報と前段のサブネット情報から制限通信を判定する。"""
+    results = []
+    log(f"確認対象サブネット: 申請元={s['source_subnets']} / 対向先={s['destination_subnets']}")
+
+    def c(name, ok, detail):
+        """個別判定を状態辞書と集計用リストに追記する。"""
+        results.append(check(s, name, ok, detail if not ok else '-'))
+    # 1. 双方のチェックリスト完了を確認する。
+    c('セキュリティチェックリスト', r.get('security_checklist_status') == '双方完了済み', '双方未完了')
+    # 2. 申請上の環境間通信区分を確認する。
+    c('環境間通信', r.get('cross_environment_communication') == '同じ環境間通信', r.get('cross_environment_communication', '未入力'))
+    # 3. 前段で取得したサブネット名からProtectSubnetを検出する。
+    protect = any((x.casefold() == 'protectsubnet' for x in s['source_subnets'] + s['destination_subnets']))
+    c('ProtectSubnet', not protect, 'ProtectSubnetに該当')
+    # 4. C-MAC/G-MACのPrivateセグメントと申請区分を確認する。
+    private = r.get('destination_system_type') == 'クラウド・オンプレミス環境' and r.get('destination_platform') in ('C-MAC', 'G-MAC') and ('-pr-' in r.get('subnet_name_cmac_gmac', '').lower())
+    c('Private×Private / Public×Private', not protect and (not private) and (r.get('protect_subnet_communication') == '双方に該当なし'), '制限対象または申請項目未確認')
+    # 5. 最小範囲：/24以下のプレフィックス長と単独ワイルドカードを検出する。
+    reasons = []
+    if r.get('minimum_scope_specification') != '該当なし':
+        reasons.append('申請項目が該当なしではない')
+    for k in ('source_ip', 'destination_ip'):
+        for x in r[k]:
+            if x == '*':
+                reasons.append(k + ': *')
+                continue
+            try:
+                if ipaddress.IPv4Network(x, strict=False).prefixlen <= 24:
+                    reasons.append(k + ': ' + x)
+            except ValueError:
+                reasons.append(k + ': 不正なIPv4 ' + x)
+    for k in ('destination_fqdn', 'port_net'):
+        if '*' in r[k]:
+            reasons.append(k + ': *')
+    c('最小範囲', not reasons, ' / '.join(reasons))
+    # 6. ネットワークルールの全ポートと範囲を検査する。
+    hits = set()
+    invalid = []
+    if r['rule_type'] == 'ネットワークルール':
+        for p in r['port_net']:
+            log(f'確認対象ポート: {p}')
+            if p == '*':
+                hits.update((22, 3389))
+                continue
+            if not re.fullmatch('\\d+(?:-\\d+)?', p):
+                invalid.append(p)
+                continue
+            a, b = (int(p.split('-')[0]), int(p.split('-')[-1]))
+            if not 1 <= a <= b <= 65535:
+                invalid.append(p)
+                continue
+            hits.update((x for x in (22, 3389) if a <= x <= b))
+        if not r['port_net']:
+            invalid.append('未入力')
+        c('22・3389番通信', not hits and (not invalid) and (r.get('port_22_3339_usage') == '不要'), f"対象ポート: {sorted(hits)} / 不正入力: {invalid} / 申請: {r.get('port_22_3339_usage')}")
+    else:
+        c('22・3389番通信', True, '')
+    # 全項目OKなら通常承認、それ以外はエスカレーション。
+    s['decision'] = 'NORMAL_APPROVAL' if all(results) else 'ESCALATE'
+    # ProtectSubnetまたは3389を検出した場合は親ポリシー候補。
+    s['policy_target'] = ('PARENT' if protect or 3389 in hits else 'CHILD') if not all(results) else None
+    if not all(results):
+        s['escalation_message'] = 'セキュリティ部門へ確認依頼: ' + r['jira_issue_key'] + '\n' + '\n'.join((x['item'] + ': ' + x['detail'] for x in s['checks'] if x['result'] == 'NG')) + '\n承認後の投入先候補: ' + s['policy_target']
+if __name__ == '__main__':
+    stage(run)
