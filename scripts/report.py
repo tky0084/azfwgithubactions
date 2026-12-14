@@ -58,11 +58,33 @@ def priority(s):
     candidates=sorted({x['candidate_priority'] for x in s.get('rule_collection_priority_candidates',[]) if x.get('available') and x.get('candidate_priority') is not None})
     return ', '.join(map(str,candidates))+'（候補・未確定）' if candidates else '未確定'
 
+def overall_result(s):
+    # 総合判定と各工程の独立した判定から、必要な対応を集約する。
+    statuses = {s.get('decision'), s.get('restricted_decision'),
+                s.get('ResultFirewallPolicyCheck')}
+    stages = [stage_result(s, key, name) for key, name in (
+        ('ResultRBAC', 'check_rbac'),
+        ('ResultSystemcheck', 'check_ip'),
+        ('restricted_decision', 'check_restricted'),
+        ('ResultFirewallPolicyCheck', 'check_firewall_policy'))]
+    labels = []
+    if 'HEARING' in statuses or 'ヒアリング必要' in stages:
+        labels.append('ヒアリング必要')
+    if 'ESCALATE' in statuses:
+        labels.append('エスカレーション必要')
+    if 'COLLECTION_CHECK' in statuses:
+        labels.append('規則コレクションを確認')
+    if 'ERROR' in statuses or '処理エラー' in stages:
+        labels.append('処理エラー')
+    if any(x in ('判定不可', '未実施') for x in stages) or s.get('decision') in (None, 'CONTINUE'):
+        labels.append('未確認項目あり')
+    if not labels:
+        return 'OK' if s.get('decision') == 'NORMAL_APPROVAL' and all(x == 'OK' for x in stages) else '判定不可'
+    return '、'.join(labels)
+
 def render(s):
     r=s.get('request',{}); env=ENV.get(s.get('sourceSubEnv'),('判定不可','判定不可'))
-    lines=['# 総合精査結果','', '**判定結果：'+DEC.get(s.get('decision'),'判定不可')+'**','']
-    if s.get('decision') in ('HEARING','ERROR','COLLECTION_CHECK') and s.get('restricted_decision')=='ESCALATE': lines+=['※ エスカレーションも必要','']
-    if s.get('decision') != 'COLLECTION_CHECK' and s.get('ResultFirewallPolicyCheck') == 'COLLECTION_CHECK': lines+=['※ 規則コレクションの確認も必要','']
+    lines=['# 総合精査結果','', '**判定結果：'+overall_result(s)+'**','']
     src = result(s.get('srcRBAC'))
     dst = result(s.get('destRBAC')) if r.get('destination_system_type') == 'AzureSpoke環境' else '対象外'
     lines += ['# RBAC確認', '', f'**判定：{stage_result(s, "ResultRBAC", "check_rbac")}**', '', '## 申請元サブスクリプション情報', '', f'**判定：{section_result(src)}**', '']
