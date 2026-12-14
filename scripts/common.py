@@ -45,7 +45,7 @@ def stage(fn, allowed_decisions=('CONTINUE',), preserve_decision=False, result_k
             s.setdefault('checks', []).append({'item': name, 'result': 'ERROR', 'detail': str(e)})
             log(f'[ERROR] {type(e).__name__}: {e}')
         if preserve_decision:
-            rank = {'CONTINUE': 0, 'NORMAL_APPROVAL': 1, 'ESCALATE': 2, 'HEARING': 3, 'ERROR': 4}
+            rank = {'CONTINUE': 0, 'NORMAL_APPROVAL': 1, 'ESCALATE': 2, 'COLLECTION_CHECK': 3, 'HEARING': 4, 'ERROR': 5}
             if rank[previous] > rank[s['decision']]: s['decision'] = previous
     log(f'[{name}] END: {s["decision"]}')
     STATE.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding='utf-8')

@@ -57,6 +57,11 @@ def hearing(s, detail):
     check(s, 'Firewall Policy格納先', False, detail)
     s.update(decision='HEARING', ResultFirewallPolicyCheck='NG', rule_collection_target_resolved=False, firewall_guidance_reason=detail)
 
+def collection_check(s, detail):
+    check(s, 'Firewall Policy格納先', False, detail)
+    s.update(decision='COLLECTION_CHECK', ResultFirewallPolicyCheck='COLLECTION_CHECK',
+             rule_collection_target_resolved=False, firewall_guidance_reason=detail)
+
 def run(s, r):
     if r.get('request_type') not in ('新規','追加・変更','追加','変更'):
         s['ResultFirewallPolicyCheck']='SKIP'; return
@@ -86,14 +91,14 @@ def run(s, r):
     if not isinstance(groups,list) or any(not isinstance(g.get('ruleCollections'),list) for g in groups): raise RuntimeError('規則コレクション取得結果不正')
     matches=[(g,c) for g in groups for c in g['ruleCollections'] if c['name'].casefold()==collection_name.casefold()]
     if len(matches)>1:
-        s['rule_collection_status']='複数存在'; hearing(s,'同名規則コレクションが複数存在'); return
+        s['rule_collection_status']='複数存在'; collection_check(s,'同名規則コレクションが複数存在するため、格納先を確認してください'); return
     if not matches:
-        s.update(rule_collection_status='新規作成',firewall_rule_status='未作成')
+        s.update(rule_collection_status='新規作成',firewall_rule_status='対象コレクションなし')
         for g in groups:
             used={int(c['priority']) for c in g['ruleCollections']}
             candidate=fixed if fixed is not None else next((i for i in range(100,65001,100) if i not in used),None)
             s['rule_collection_priority_candidates'].append(dict(group_name=g['name'],candidate_priority=candidate,available=candidate is not None and candidate not in used,used_priorities=sorted(used)))
-        hearing(s,'規則コレクション未作成。作成先グループのヒアリングが必要' if r['request_type']=='新規' else '変更対象の規則コレクションが存在しない'); return
+        collection_check(s,'対象の規則コレクションが存在しないため、作成先グループを確認してください' if r['request_type']=='新規' else '変更対象の規則コレクションが存在しないため、格納先を確認してください'); return
     g,c=matches[0]; priority=int(c['priority'])
     s.update(rule_collection_status='既存',rule_collection_name=c['name'],rule_collection_priority=priority,rule_collection_group_name=g['name'],rule_collection_group_id=g.get('id'),rule_collection_actual_action=(c.get('action') or {}).get('type'))
     rules=c.get('rules')
