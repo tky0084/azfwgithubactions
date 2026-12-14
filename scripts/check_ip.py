@@ -30,7 +30,7 @@ def destination(r, sid):
         for f in r['destination_fqdn']:
             ips = resolve(f, sid)
             log(f'FQDN {f}: {ips or "Notfound"}')
-            out.extend(ips or ['Notfound:' + f])
+            out.extend((f, ip) for ip in (ips or [None]))
         return out
     if r.get('destination_type') != 'IPv4':
         raise ValueError('未定義の宛先種別')
@@ -46,10 +46,11 @@ def inspect(s, label, sid, ips):
     if not ips:
         check(s, label, False, 'IP入力なし')
     # 入力IPごとにVNetとサブネットへの完全包含を確認する。
-    for ip in ips:
+    for entry in ips:
+        fqdn, ip = entry if isinstance(entry, tuple) else (None, entry)
         matches = []
         try:
-            n = ipaddress.IPv4Network(ip, strict=False)
+            n = ipaddress.IPv4Network(ip or "Notfound", strict=False)
             for v in nets:
                 if not any((n.subnet_of(ipaddress.IPv4Network(p)) for p in v['addressSpace']['addressPrefixes'] if ':' not in p)):
                     continue
@@ -62,13 +63,19 @@ def inspect(s, label, sid, ips):
         # 該当サブネットと各IPの結果を記録する。
         names.update(matches)
         ok = bool(matches)
-        all_ok &= check(s, label + ' ' + ip, ok, ', '.join(matches) or 'Notfound / サブネット範囲外')
+        detail = ', '.join(matches) or 'Notfound / サブネット範囲外'
+        if fqdn is not None:
+            item = label.replace('IP範囲', 'FQDN範囲') + ' ' + fqdn
+            detail = f"解決IP: {ip or '未解決'} / {detail}"
+        else:
+            item = label + ' ' + ip
+        all_ok &= check(s, item, ok, detail)
     return (all_ok, sorted(names))
 
 def run(s, r):
     """通信方向と対向先種別で分岐し、IP確認結果を状態辞書に格納する。"""
     # この処理が参照する申請値と前段の判定値を表示する。
-    log_inputs('request', {k: r.get(k) for k in ('request_type', 'traffic_derection', 'rule_type', 'destination_type', 'source_ip', 'destination_ip', 'destination_fqdn', 'destination_system_type', 'destination_platform', 'destination_environment', 'subnet_name_cmac_gmac')})
+    log_inputs('request', {k: r.get(k) for k in ('request_type', 'traffic_derection', 'rule_type', 'destination_type', 'source_ip', 'destination_ip', 'destination_fqdn', 'protocol_net', 'port_net', 'protocol_app', 'destination_system_type', 'destination_platform', 'destination_environment', 'subnet_name_cmac_gmac')})
     log_inputs('state', {k: s.get(k) for k in ('source_subscription_id', 'destination_subscription_id', 'ResultRBAC')})
     if r['request_type'] not in ('新規', '追加・変更', '追加', '変更'):
         s['decision'] = 'HEARING'
