@@ -13,40 +13,15 @@ from common import *
 # 環境ごとのFirewall Policy定義
 FIREWALL_POLICIES = {
     'Production': {
-        'parent': (
-            '/subscriptions/43fa8ed1-43a0-4962-ae68-07d4c730a15c'
-            '/resourceGroups/rg-test-prod-spoke-01'
-            '/providers/Microsoft.Network/firewallPolicies'
-            '/azfwp-test-prod-default-01'
-        ),
-        'child': (
-            '/subscriptions/43fa8ed1-43a0-4962-ae68-07d4c730a15c'
-            '/resourceGroups/rg-test-prod-spoke-01'
-            '/providers/Microsoft.Network/firewallPolicies'
-            '/azfwp-test-prod-outbound-01'
-        )
+        'parent': '/subscriptions/43fa8ed1-43a0-4962-ae68-07d4c730a15c/resourceGroups/rg-test-prod-spoke-01/providers/Microsoft.Network/firewallPolicies/azfwp-test-prod-default-01',
+        'child': '/subscriptions/43fa8ed1-43a0-4962-ae68-07d4c730a15c/resourceGroups/rg-test-prod-spoke-01/providers/Microsoft.Network/firewallPolicies/azfwp-test-prod-outbound-01'
     },
     'Staging': {
-        'parent': (
-            '/subscriptions/c6747f3a-f7aa-46ca-afc6-28942c8df653'
-            '/resourceGroups/rg-spoke-prod-test-01'
-            '/providers/Microsoft.Network/firewallPolicies'
-            '/azfwp-test-stg-default-01'
-        ),
-        'child': (
-            '/subscriptions/c6747f3a-f7aa-46ca-afc6-28942c8df653'
-            '/resourceGroups/rg-spoke-prod-test-01'
-            '/providers/Microsoft.Network/firewallPolicies'
-            '/azfwp-test-stg-outobund-01'
-        )
+        'parent': '/subscriptions/c6747f3a-f7aa-46ca-afc6-28942c8df653/resourceGroups/rg-spoke-prod-test-01/providers/Microsoft.Network/firewallPolicies/azfwp-test-stg-default-01',
+        'child': '/subscriptions/c6747f3a-f7aa-46ca-afc6-28942c8df653/resourceGroups/rg-spoke-prod-test-01/providers/Microsoft.Network/firewallPolicies/azfwp-test-stg-outobund-01'
     },
     'Sandbox': {
-        'child': (
-            '/subscriptions/efc2867d-163d-4456-aeb2-f665ba83e386'
-            '/resourceGroups/rg-test-sand-test-01'
-            '/providers/Microsoft.Network/firewallPolicies'
-            '/azfwp-test-sand-outbound-01'
-        )
+        'child': '/subscriptions/efc2867d-163d-4456-aeb2-f665ba83e386/resourceGroups/rg-test-sand-test-01/providers/Microsoft.Network/firewallPolicies/azfwp-test-sand-outbound-01'
     }
 }
 
@@ -119,71 +94,3 @@ def finalize(s, r):
     elif r['request_type']!='新規' and not found: reasons.append('変更対象ルールが存在しない')
     if s.get('policy_target_provisional'): reasons.append('ポリシー選定は暫定')
     if reasons: hearing(s,' / '.join(reasons)); return
-    s.update(ResultFirewallPolicyCheck='OK',rule_collection_target_resolved=True,firewall_guidance_reason='格納先確認済み')
-    check(s,'Firewall Policy格納先',True,collection_name)
-
-PARAMS = ('source_ip','destination_ip','destination_fqdn','protocol_net','port_net','protocol_app')
-
-def lookup(s, r):
-    from check_rbac import subscription_environment
-    s['rule_parameters_ready'] = False
-    s['original_request'] = json.loads(json.dumps(r))
-    if r.get('request_type') not in ('新規','追加・変更','追加','変更'):
-        hearing(s,'未対応の申請種別'); return
-    sid = subscription(r['source_subscription_name'])
-    env = subscription_environment(sid)
-    s.update(source_subscription_id=sid, sourceSubEnv=env)
-    if r['request_type'] == '新規':
-        s.update(rule_parameters_before=None, rule_parameters_after={k:r.get(k,[]) for k in PARAMS}, rule_parameters_ready=True)
-        return
-    name = r.get('target_rule_name'); typ = RULE_TYPES.get(r.get('rule_type'))
-    if not name or not typ:
-        hearing(s,'変更対象ルール名または種別が未確定'); return
-    hits=[]
-    for role, pid in FIREWALL_POLICIES[env].items():
-        names = {'rg-'+r['source_subscription_name']} if role=='child' else {'rc-allow-allremote-exemption','rc-allow-protect-exemption'}
-        parts=pid.strip('/').split('/')
-        groups=az('network','firewall','policy','rule-collection-group','list','--subscription',parts[1],'--resource-group',parts[3],'--policy-name',parts[-1])
-        for g in groups:
-            for c in g['ruleCollections']:
-                if c['name'].casefold() not in {n.casefold() for n in names}: continue
-                for rule in c['rules']:
-                    if rule['name'].casefold()==name.casefold() and rule.get('ruleType')==typ: hits.append((pid,g,c,rule))
-    if len(hits)!=1:
-        hearing(s,'変更対象ルールを一意に特定できません: '+str(len(hits))); return
-    pid,g,c,rule=hits[0]
-    s.update(original_policy_id=pid,original_collection_name=c['name'],original_group_name=g['name'],original_rule=rule)
-    if c.get('action',{}).get('type')!='Allow' or any(rule.get(k) for k in ('sourceIpGroups','destinationIpGroups','targetUrls','fqdnTags','webCategories','destinationFqdnTags','terminateTLS','httpHeadersToInsert')):
-        hearing(s,'既存ルールに未対応の設定が含まれるため自動精査不可'); return
-    before={k:[] for k in PARAMS}
-    before['source_ip']=rule.get('sourceAddresses',[])
-    if typ=='NetworkRule':
-        before.update(destination_ip=rule.get('destinationAddresses',[]),destination_fqdn=rule.get('destinationFqdns',[]),protocol_net=rule.get('ipProtocols',[]),port_net=rule.get('destinationPorts',[]))
-    else:
-        before.update(destination_fqdn=rule.get('targetFqdns',[]),protocol_app=[str(x['protocolType'])+':'+str(x['port']) for x in rule.get('protocols',[])])
-    if before['destination_ip'] and before['destination_fqdn']:
-        hearing(s,'IPv4とFQDNの混在ルールは自動精査対象外'); return
-    after={k:list(v) for k,v in before.items()}
-    # 既存値を維持し、申請値を重複なしで追加する。
-    for k in PARAMS:
-        incoming = r.get(k)
-        if isinstance(incoming, str) and not incoming.strip(): continue
-        if incoming: after[k] = list(dict.fromkeys(after[k] + values(incoming)))
-    kind=r.get('destination_type') or ('FQDN' if before['destination_fqdn'] else 'IPv4')
-    if typ=='ApplicationRule': kind='FQDN'
-    # 宛先種別の変更で既存値を削除しない。混在は自動精査対象外。
-    s.update(rule_parameters_before=before,rule_parameters_after=after)
-    if after['destination_ip'] and after['destination_fqdn']:
-        hearing(s,'追加後にIPv4とFQDNが混在するため自動精査不可'); return
-    if (kind=='FQDN' and (not after['destination_fqdn'] or after['destination_ip'])) or (kind=='IPv4' and (not after['destination_ip'] or after['destination_fqdn'])):
-        hearing(s,'変更後の宛先種別とパラメータが不一致'); return
-    s.update(rule_parameters_before=before,rule_parameters_after=after,rule_parameters_ready=True)
-    r.update(after,destination_type=kind)
-
-def run(s,r):
-    if '--lookup' in sys.argv: lookup(s,r)
-    elif s.get('rule_parameters_ready'): finalize(s,r)
-    else: hearing(s,'変更後パラメータ未確定のため格納先確認不可')
-
-if __name__=='__main__':
-    stage(run,allowed_decisions=('NORMAL_APPROVAL','ESCALATE','HEARING','ERROR','CONTINUE','COLLECTION_CHECK'),preserve_decision=True,result_key='ResultFirewallPolicyCheck')
