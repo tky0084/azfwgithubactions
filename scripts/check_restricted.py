@@ -3,6 +3,8 @@ import ipaddress
 import re
 
 def run(s, r):
+    if not s.get('rule_parameters_ready'):
+        s['restricted_decision'] = 'SKIP'; return
     if r.get('request_type') not in ('新規','追加・変更','追加','変更'): return
     results = []
     def c(name, ok, detail=''):
@@ -59,6 +61,7 @@ def run(s, r):
     s.update(port_results=port_results, restricted_ports=sorted(hits), invalid_port_inputs=invalid, restricted_port_inputs=port_reasons, protect_subnet_detected=protect, protect_subnet_names=protect_names)
     decision = 'ESCALATE' if False in results else 'HEARING' if None in results else 'NORMAL_APPROVAL'
     s['restricted_decision'] = decision
+    s['restricted_hearing_required'] = None in results
     s['decision'] = 'HEARING' if None in results else decision
     if env == 'Sandbox': target, reason = 'CHILD', '開発環境のため子ポリシー'
     elif env not in allowed: target, reason = None, '環境未確定'
@@ -70,4 +73,4 @@ def run(s, r):
     if decision == 'ESCALATE':
         s['escalation_message'] = 'セキュリティ部門へ確認依頼: ' + r['jira_issue_key'] + '\n' + '\n'.join(x['item'] + ': ' + x['detail'] for x in s['checks'] if x['result'] == 'NG')
 
-if __name__ == '__main__': stage(run, allowed_decisions=('CONTINUE','HEARING','ESCALATE','NORMAL_APPROVAL'), preserve_decision=True)
+if __name__ == '__main__': stage(run, allowed_decisions=('CONTINUE','HEARING','ESCALATE','NORMAL_APPROVAL','ERROR','COLLECTION_CHECK'), preserve_decision=True)

@@ -64,7 +64,7 @@ def overall_result(s):
                 s.get('ResultFirewallPolicyCheck')}
     stages = [stage_result(s, key, name) for key, name in (
         ('ResultRBAC', 'check_rbac'),
-        ('ResultEnvironmentCheck', 'check_environment'),
+        ('ResultEnvironmentCheck', 'check_rbac'),
         ('ResultSystemcheck', 'check_ip'),
         ('restricted_decision', 'check_restricted'),
         ('ResultFirewallPolicyCheck', 'check_firewall_policy'))]
@@ -119,6 +119,11 @@ def render(s):
     ports=values(r.get('port_net')) if net else [x.partition(':')[2] for x in protocols if ':' in x] if app else None
     fields=[('環境区分',env[1]),('AzureFirewallポリシー名',s.get('firewall_policy_name')),('ルール区分',r.get('rule_type')),('新規作成の要否',{'既存':'不要','新規作成':'必要'}.get(status)),('規則コレクション名',name),('優先度',priority(s)),('Allow/Deny','Allow'),('ルール名',s.get('firewall_rule_name') or r.get('new_rule_no' if r.get('request_type')=='新規' else 'target_rule_name')),('ルールの存在有無',s.get('firewall_rule_status')),('送信元IPアドレス',values(r.get('source_ip'))),('ポート',ports),('プロトコル',protocols),('宛先IPアドレス',values(r.get('destination_ip')) if ipv4 else '対象外' if fqdn else None),('宛先FQDN',values(r.get('destination_fqdn')) if fqdn else '対象外' if ipv4 else None)]
     lines+=['','# ルール作成パラメータ','', f'**判定：{stage_result(s, "ResultFirewallPolicyCheck", "check_firewall_policy")}**', '']+table(('パラメータ','設定値'), [(k, ','.join(map(str,v)) or 'なし' if isinstance(v,list) else v) for k,v in fields])
+    if r.get('request_type') != '新規':
+        before=s.get('rule_parameters_before') or {}; after=s.get('rule_parameters_after') or {}
+        labels={'source_ip':'送信元IP','destination_ip':'宛先IP','destination_fqdn':'宛先FQDN','protocol_net':'ネットワークプロトコル','port_net':'ポート','protocol_app':'アプリケーションプロトコル'}
+        fmt=lambda v: ','.join(map(str,v)) or 'なし' if isinstance(v,list) else '判定不可'
+        lines+=['','## 変更前・変更後のパラメータ','']+table(('パラメータ','変更前','変更後'),[(label,fmt(before.get(k)),fmt(after.get(k))) for k,label in labels.items()])
     if s.get('policy_target_provisional'): lines+=['','※ 格納先は暫定候補です。制限通信の確認後に確定してください。']
     if s.get('ResultFirewallPolicyCheck') in ('NG','COLLECTION_CHECK') and s.get('firewall_guidance_reason'): lines+=['','※ '+display(s['firewall_guidance_reason'])]
     lines+=['','※ 承認・確認完了までルール投入不可。']

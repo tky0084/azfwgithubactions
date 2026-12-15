@@ -38,9 +38,11 @@ def inspect_subscription(s, r, side):
     env_key = 'sourceSubEnv' if source else 'destSubEnv'
     item = '申請者RBAC' if source else '対向先承認者RBAC'
     person_key = 'reporter' if source else 'destination_system_contact_person'
+    cached_env = s.get(env_key) if source else None
+    cached_sid = s.get(id_key) if source else None
     s[env_key] = None
     try:
-        sid = subscription(r[name_key])
+        sid = cached_sid or subscription(r[name_key])
         s[id_key] = sid
     except Exception as e:
         s.pop(id_key, None)
@@ -56,7 +58,7 @@ def inspect_subscription(s, r, side):
         check(s, item, None, str(e))
     # RBACがNGまたは取得エラーでも環境情報を確認する。
     try:
-        s[env_key] = subscription_environment(sid)
+        s[env_key] = cached_env or subscription_environment(sid)
         check(s, env_key, True, s[env_key])
         return 'OK'
     except Exception as e:
