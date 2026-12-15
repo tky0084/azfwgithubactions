@@ -17,14 +17,20 @@ def assigned(sid, person):
 
 def subscription_environment(sid):
     sid = str(UUID(sid))
-    q = f"resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | where subscriptionId =~ '{sid}' | project chain=properties.managementGroupAncestorsChain"
+    q = f"""
+    resourcecontainers
+    | where type =~ "microsoft.resources/subscriptions"
+    | where subscriptionId =~ "{sid}"
+    | mv-expand managementGroup = properties.managementGroupAncestorsChain
+    | extend mgName = tostring(managementGroup.name)
+    | where mgName in ("Production", "Staging", "Sandbox")
+    | project name, subscriptionId, mgName
+    """
     out = az('graph', 'query', '-q', q, '--first', '1000', '--subscriptions', sid)
     rows = out['data']
     if out.get('skip_token') or out.get('skipToken') or out.get('total_records', 0) > len(rows):
         raise RuntimeError('ARG結果のページングが必要')
-    chain = rows[0].get('chain') if len(rows) == 1 else None
-    allowed = {x.casefold(): x for x in ('Production', 'Sandbox', 'Staging')}
-    matches = {allowed[v.casefold()] for mg in (chain or []) for v in (mg.get('name'), mg.get('displayName')) if isinstance(v, str) and v.casefold() in allowed}
+    matches = {row['mgName'] for row in rows}
     if len(matches) != 1:
         raise RuntimeError('環境管理グループを一意に特定できません: ' + sid)
     return matches.pop()
